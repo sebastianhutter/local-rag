@@ -55,6 +55,12 @@ var statusCmd = &cobra.Command{
 		}
 		fmt.Printf("Model:        %s (%dd)\n", cfg.EmbeddingModel, cfg.EmbeddingDimensions)
 
+		// Row and chunk counts only -- cheap even on a large database.
+		if st, err := db.GetCompactionStats(conn, dbPath); err == nil && st.AllocatedSlots > 0 {
+			fmt.Printf("Vectors:      %d live / %d slots (%.0f%% dead, ~%s reclaimable with 'local-rag compact')\n",
+				st.LiveRows, st.AllocatedSlots, st.DeadShare()*100, db.FormatBytes(st.EstReclaimBytes))
+		}
+
 		return nil
 	},
 }

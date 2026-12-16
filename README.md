@@ -89,6 +89,13 @@ local-rag prune                 # all collections, including email/calibre/rss
 local-rag prune obsidian        # a single collection
 ```
 
+5. **Compact** — deleted and re-indexed vectors leave dead space that sqlite-vec never frees, so a long-running database keeps growing. Compaction rebuilds the vector tables from their live rows — no re-embedding — and shrinks the file:
+
+```bash
+local-rag compact --dry-run     # how much is dead, what it would save, free space needed
+local-rag compact               # all-or-nothing; searches keep working meanwhile
+```
+
 ## GUI
 
 Launch `local-rag` with no arguments (or `local-rag gui`) to start the menu bar app. There is no Dock icon — it lives entirely in the macOS menu bar.
@@ -96,10 +103,11 @@ Launch `local-rag` with no arguments (or `local-rag gui`) to start the menu bar 
 **Menu bar features:**
 - **MCP server toggle** — start/stop the built-in MCP server (Streamable HTTP, default port 31123)
 - **Status display** — collection and chunk counts, indexing progress
-- **Index menu** — trigger indexing for individual collections or all at once
+- **Index menu** — trigger indexing for individual collections or all at once, and **Compact Database...**
 - **Settings** — configure sources, embedding model, **Ollama hosts** (ordered endpoints; first reachable one that has the model is used, else local) and **embedding batch size**, search weights, MCP port, auto-reindex interval, start-on-login
 - **Log viewer** — live scrolling log output with auto-scroll toggle
 - **Auto-reindex** — periodically re-index all sources on a configurable interval
+- **Auto-compact** — (off by default) check the dead vector space daily and compact only above a threshold
 - **macOS notifications** — notifies when indexing completes or errors occur
 
 ## MCP Integration
@@ -180,6 +188,16 @@ local-rag prune --vectors        Remove orphaned embeddings (vectors with no sur
 
 Pruning covers deleted files, emails removed from eM Client, articles purged from NetNewsWire, books removed from Calibre, and files deleted from repositories. `-y` skips confirmation.
 
+### Compaction
+
+```
+local-rag compact [--dry-run] [-y]   Reclaim the space of deleted vectors (no re-embedding)
+```
+
+sqlite-vec never frees the slot of a deleted vector, so every re-index of a changed file leaks space; on a long-running database most of the vector table can be dead. `compact` copies the live vectors into freshly built tables — every rowid and document id preserved, verified by a full checksum and a byte-level spot-check — swaps them in within one transaction, and runs `VACUUM`. An interruption before the swap commits leaves the database unchanged. It needs free disk space of about twice the compacted size and refuses to start without it. Searches keep working while it runs; index runs are refused until it finishes, and vice versa. `--dry-run` prints live rows, allocated slots, the dead share, the estimated saving and the space needed. `local-rag status` shows the dead share too.
+
+A page replicator such as `sqlite3_rsync` re-sends most of the file once after a compaction. See [docs/compaction.md](docs/compaction.md).
+
 ### Searching
 
 ```
@@ -250,6 +268,7 @@ hub suppression is a precondition rather than a refinement.
 local-rag status            Database stats, collection counts, Ollama status
 local-rag graph rebuild     Rebuild the relation graph (see above)
 local-rag prune [NAME]      Remove stale sources (see Pruning above)
+local-rag compact           Reclaim dead vector space (see Compaction above)
 local-rag serve [--port N]  Start MCP server (stdio, or Streamable HTTP at /mcp on given port)
 local-rag gui               Start menu bar app (default when no subcommand)
 local-rag --version         Print version
@@ -296,6 +315,10 @@ Config file: `~/.local-rag/config.json`
 | `gui.auto_reindex`                  | `false`                                   | Enable periodic re-indexing              |
 | `gui.auto_reindex_interval_minutes` | `60`                                      | Minutes between auto-reindex runs        |
 | `gui.start_on_login`                | `false`                                   | Register as login item via launchd       |
+| `gui.auto_compact`                  | `false`                                   | Check for dead vector space and compact above the thresholds below |
+| `gui.auto_compact_check_interval_minutes` | `1440`                              | Minutes between compaction checks        |
+| `gui.auto_compact_min_dead_percent` | `50`                                      | Compact only when at least this share of vector slots is dead |
+| `gui.auto_compact_min_reclaim_mb`   | `2048`                                    | ...and at least this much would be reclaimed |
 
 ## Tech Stack
 

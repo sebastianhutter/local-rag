@@ -126,6 +126,12 @@ func TestDefaults(t *testing.T) {
 	if cfg.GUI.MCPPort != 31123 {
 		t.Errorf("MCPPort = %d, want 31123", cfg.GUI.MCPPort)
 	}
+	// Compaction rewrites the whole file: off by default, and conservative
+	// once enabled.
+	if cfg.GUI.AutoCompact || cfg.GUI.AutoCompactCheckIntervalMinutes != 1440 ||
+		cfg.GUI.AutoCompactMinDeadPercent != 50 || cfg.GUI.AutoCompactMinReclaimMB != 2048 {
+		t.Errorf("auto-compact defaults = %+v", cfg.GUI)
+	}
 	if cfg.GitHistoryInMonths != 6 {
 		t.Errorf("GitHistoryInMonths = %d, want 6", cfg.GitHistoryInMonths)
 	}
