@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"fyne.io/fyne/v2/driver/desktop"
 
 	"github.com/sebastianhutter/local-rag-go/internal/config"
+	"github.com/sebastianhutter/local-rag-go/internal/db"
 	"github.com/sebastianhutter/local-rag-go/internal/embeddings"
 	"github.com/sebastianhutter/local-rag-go/internal/parser"
 )
@@ -51,6 +53,11 @@ type App struct {
 	// periodic timer and the wake handler respect the configured interval.
 	lastReindexMu sync.Mutex
 	lastReindex   time.Time
+
+	// lastCompactCheck is when the auto-compaction timer last measured the
+	// dead vector space. Zero means "never": the first check runs
+	// compactStartupDelay after startup, later ones once per interval.
+	lastCompactCheck time.Time
 
 	// Shutdown signal.
 	done chan struct{}
@@ -105,6 +112,7 @@ func Run() error {
 	// Start background timers.
 	go a.statusTimer()
 	go a.autoReindexTimer()
+	go a.autoCompactTimer()
 
 	// Auto-start MCP if configured.
 	if cfg.GUI.AutoStartMCP {
@@ -214,6 +222,11 @@ func (a *App) doRebuildMenu() {
 		}
 	}
 
+	indexItems = append(indexItems,
+		fyne.NewMenuItemSeparator(),
+		&fyne.MenuItem{Label: "Compact Database...", Action: a.triggerCompact},
+	)
+
 	indexMenu := &fyne.MenuItem{
 		Label:     "Index",
 		ChildMenu: fyne.NewMenu("", indexItems...),
@@ -260,7 +273,12 @@ func (a *App) statusMenuItem() *fyne.MenuItem {
 	a.statusMu.Unlock()
 
 	if a.indexingService.IsRunning() {
-		label = fmt.Sprintf("Indexing: %s...", a.indexingService.CurrentLabel())
+		current := a.indexingService.CurrentLabel()
+		if strings.HasPrefix(current, "compacting") {
+			label = "Compacting database..."
+		} else {
+			label = fmt.Sprintf("Indexing: %s...", current)
+		}
 	}
 	return &fyne.MenuItem{
 		Label:    label,
@@ -310,6 +328,45 @@ func (a *App) triggerIndex(collection string) {
 		go a.indexingService.IndexCollection(collection, c, onComplete)
 	}
 	// Rebuild after a short delay to show "Indexing: ..." status.
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		a.requestRebuild()
+	}()
+}
+
+// triggerCompact starts a compaction from the menu. Progress and the size
+// before and after go to the log (View Logs...); a notification reports the
+// outcome.
+func (a *App) triggerCompact() {
+	if a.indexingService.IsRunning() {
+		return
+	}
+	a.cfgMu.RLock()
+	c := a.cfg
+	a.cfgMu.RUnlock()
+
+	a.startCompaction(c, "menu")
+}
+
+// startCompaction runs a compaction in the background and notifies when it
+// ends.
+func (a *App) startCompaction(c *config.Config, reason string) {
+	go a.indexingService.Compact(c, func(res *db.CompactResult, err error) {
+		var msg string
+		switch {
+		case err != nil:
+			msg = "Compaction failed: " + err.Error()
+		case !res.Vacuumed:
+			msg = "Compaction: nothing to reclaim"
+		default:
+			msg = fmt.Sprintf("Database compacted (%s): %s -> %s", reason,
+				db.FormatBytes(res.Before.FileBytes), db.FormatBytes(res.After.FileBytes))
+		}
+		fyne.Do(func() {
+			a.fyneApp.SendNotification(fyne.NewNotification("local-rag", msg))
+		})
+		a.updateStatus()
+	})
 	go func() {
 		time.Sleep(200 * time.Millisecond)
 		a.requestRebuild()
@@ -403,6 +460,109 @@ func (a *App) tryAutoReindex(reason string) {
 		})
 		a.requestRebuild()
 	}()
+}
+
+// compactStartupDelay is how long after startup the auto-compaction timer
+// takes its first measurement.
+const compactStartupDelay = 10 * time.Minute
+
+func (a *App) autoCompactTimer() {
+	// Like the reindex timer, tick every minute so config changes apply
+	// without a restart; the configured interval decides when to measure.
+	// The first check runs shortly after startup, not one interval later: the
+	// app restarts with every login, so a laptop that is rebooted daily would
+	// otherwise never reach a 24 h interval at all. The delay keeps it clear
+	// of the startup reindex.
+	select {
+	case <-time.After(compactStartupDelay):
+	case <-a.done:
+		return
+	}
+	a.tryAutoCompact()
+
+	ticker := time.NewTicker(60 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			a.tryAutoCompact()
+		case <-a.done:
+			return
+		}
+	}
+}
+
+// tryAutoCompact measures the dead vector space once per configured interval
+// and compacts only when it crosses both thresholds. Measuring is cheap (row
+// and chunk counts); compacting rewrites the whole file, so it must earn it.
+func (a *App) tryAutoCompact() {
+	a.cfgMu.RLock()
+	c := a.cfg
+	gc := a.cfg.GUI
+	a.cfgMu.RUnlock()
+
+	if !gc.AutoCompact || gc.AutoCompactCheckIntervalMinutes <= 0 {
+		return
+	}
+	if a.indexingService.IsRunning() {
+		return
+	}
+	interval := time.Duration(gc.AutoCompactCheckIntervalMinutes) * time.Minute
+	a.lastReindexMu.Lock()
+	if time.Since(a.lastCompactCheck) < interval {
+		a.lastReindexMu.Unlock()
+		return
+	}
+	a.lastCompactCheck = time.Now()
+	a.lastReindexMu.Unlock()
+
+	decision, err := checkAutoCompact(c)
+	if err != nil {
+		slog.Warn("auto-compact check failed", "err", err)
+		return
+	}
+	if decision != "" {
+		if strings.HasPrefix(decision, db.ErrInsufficientSpace.Error()) {
+			slog.Warn("auto-compact: due, but skipped", "reason", decision)
+		} else {
+			slog.Info("auto-compact: skipped", "reason", decision)
+		}
+		return
+	}
+	slog.Info("auto-compact triggered")
+	a.startCompaction(c, "automatic")
+}
+
+// checkAutoCompact returns "" when the database should be compacted now, or
+// the reason it should not.
+func checkAutoCompact(c *config.Config) (string, error) {
+	dbPath := c.ExpandedDBPath()
+	conn, err := db.Open(dbPath)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	st, err := db.GetCompactionStats(conn, dbPath)
+	if err != nil {
+		return "", err
+	}
+	return compactDecision(st, c.GUI, db.CheckSpace(db.RequiredSpace(st, dbPath), nil)), nil
+}
+
+// compactDecision applies the auto-compact thresholds to measured stats.
+// spaceErr is the result of the free-space check.
+func compactDecision(st db.CompactionStats, gc config.GUIConfig, spaceErr error) string {
+	deadPct := st.DeadShare() * 100
+	reclaimMB := st.EstReclaimBytes / (1024 * 1024)
+	switch {
+	case deadPct < float64(gc.AutoCompactMinDeadPercent):
+		return fmt.Sprintf("dead share %.0f%% below threshold %d%%", deadPct, gc.AutoCompactMinDeadPercent)
+	case reclaimMB < int64(gc.AutoCompactMinReclaimMB):
+		return fmt.Sprintf("would reclaim %d MB, below threshold %d MB", reclaimMB, gc.AutoCompactMinReclaimMB)
+	case spaceErr != nil:
+		return spaceErr.Error()
+	}
+	return ""
 }
 
 // ---------------------------------------------------------------------------

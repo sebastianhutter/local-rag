@@ -770,6 +770,32 @@ Claude Desktop (claude_desktop_config.json):
 		}
 	}
 
+	autoCompactCheck := widget.NewCheck("Compact the database when it has enough dead space", func(b bool) {
+		cfg.GUI.AutoCompact = b
+	})
+	autoCompactCheck.Checked = cfg.GUI.AutoCompact
+
+	intField := func(value int, lo, hi int, set func(int)) *widget.Entry {
+		e := widget.NewEntry()
+		e.SetText(strconv.Itoa(value))
+		e.Validator = intValidator(lo, hi)
+		e.OnChanged = func(s string) {
+			if v, err := strconv.Atoi(s); err == nil {
+				set(v)
+			}
+		}
+		return e
+	}
+	compactIntervalEntry := intField(cfg.GUI.AutoCompactCheckIntervalMinutes, 60, 43200, func(v int) {
+		cfg.GUI.AutoCompactCheckIntervalMinutes = v
+	})
+	compactDeadEntry := intField(cfg.GUI.AutoCompactMinDeadPercent, 1, 99, func(v int) {
+		cfg.GUI.AutoCompactMinDeadPercent = v
+	})
+	compactReclaimEntry := intField(cfg.GUI.AutoCompactMinReclaimMB, 0, 1048576, func(v int) {
+		cfg.GUI.AutoCompactMinReclaimMB = v
+	})
+
 	startOnLoginCheck := widget.NewCheck("Start on login", func(b bool) {
 		cfg.GUI.StartOnLogin = b
 	})
@@ -785,6 +811,15 @@ Claude Desktop (claude_desktop_config.json):
 			autoReindexCheck,
 			widget.NewForm(widget.NewFormItem("Interval (minutes)", intervalEntry)),
 			startOnLoginCheck,
+		)),
+		widget.NewCard("Compaction", "Deleted vectors leave dead space that only a compaction reclaims. "+
+			"It rewrites the whole file, so it runs only when both thresholds are met.", container.NewVBox(
+			autoCompactCheck,
+			widget.NewForm(
+				widget.NewFormItem("Check every (minutes)", compactIntervalEntry),
+				widget.NewFormItem("Min. dead share (%)", compactDeadEntry),
+				widget.NewFormItem("Min. reclaimable (MB)", compactReclaimEntry),
+			),
 		)),
 	))
 }

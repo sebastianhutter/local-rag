@@ -114,6 +114,8 @@ Replayed against the real traversal, **78% of those queries gained at least one 
 
 **Pruning**: Indexing removes what indexing cannot see. Before indexing `obsidian`, `code`, `project` or `all`, a prune pass drops sources whose file no longer exists on disk, so deleted and moved files leave search results without a manual step; `--no-prune` skips it. For `obsidian` it also drops sources the vault walk would no longer visit — anything inside a folder named in `obsidian_exclude_folders`, an Obsidian internal directory, or a dot-directory. Without that, adding a folder to the exclude list stranded its documents permanently: the files still exist, so the existence check kept them, while the walk never refreshed them again. Both reasons are logged separately (`kind=file` versus `kind=excluded-folder`), so a mistyped exclude entry shows up as a surprising count rather than a silent deletion. `walkVault` and the prune predicate share `vaultSkipsDir` precisely so they cannot drift. Two deliberate narrowings: a cloud placeholder is never pruned (it exists, and skipping it is temporary), and an unsupported extension is not either — otherwise a change to the parser's extension map would become silent data loss. The standalone `local-rag prune [COLLECTION]` covers every collection type — including email, calibre and rss, which are pruned against their source databases rather than the filesystem. `prune --vectors` is a separate repair path: it deletes embeddings in `vec_documents`/`vec_documents_bin` whose `document_id` no longer resolves, which CASCADE cannot do because the vec0 virtual tables have no foreign keys.
 
+**Compaction** (see `docs/compaction.md`): sqlite-vec v0.1.6 never frees the slot of a deleted vector — DELETE only clears a validity bit, holes are reused only in the newest chunk, empty chunks are never dropped, and there is no optimize command and no `xRename`. Every re-embed therefore leaks its old vectors' space; measured on a real database, 73% of 4.64 M vector slots were dead (18 GB of a 23 GB file). `local-rag compact` (also a GUI menu action and an opt-in, threshold-gated GUI timer) rebuilds both vec0 tables from their live rows without re-embedding: in one `BEGIN IMMEDIATE` transaction it stages the rows in an attached scratch file (`<db>.compact-stage`), verifies them (full order-independent checksum plus byte-level spot-check), drops the tables, recreates them from their own `sqlite_master` DDL under their real names, copies back, verifies again and commits; then `VACUUM`. Rowids and document ids are preserved exactly, because `vec_documents_bin` shares rowids with `vec_documents`. An interruption before COMMIT leaves the original intact (WAL recovery discards the frames). Reads come straight from the shadow tables one chunk blob at a time (a vec0 scan re-opens a multi-MB blob per row and walks its overflow chain — hours at 1 M rows), cross-checked against vec0's `_rowids` index and its official read path; writes always go through vec0's INSERT. Free disk space (about twice the compacted size) is checked first. Concurrency: every write path (CLI index/prune/graph rebuild/collections delete, GUI index runs, MCP `rag_index`/`rag_prune`) takes a shared `flock` on `<db>.lock` (`db.LockForWrite`), compaction takes it exclusively (`db.LockForCompaction`); both sides fail fast. Searches keep working throughout — WAL readers see the old tables until the swap commits. A page replicator (`sqlite3_rsync`) re-sends most of the file once after a compaction.
+
 ---
 
 ## Supported Sources
@@ -274,6 +276,8 @@ local-rag/
 │       ├── cmd_search.go            # search
 │       ├── cmd_collections.go       # collections list/info/delete/export/paths
 │       ├── cmd_prune.go             # prune, prune --vectors
+│       ├── cmd_compact.go           # compact [--dry-run]
+│       ├── lock.go                  # shared write lock for commands that change the DB
 │       ├── cmd_graph.go             # graph rebuild, graph stats
 │       ├── cmd_neighbors.go         # neighbors
 │       ├── cmd_status.go            # status
@@ -288,10 +292,12 @@ local-rag/
 │   ├── emclient-schema.md           # eM Client SQLite schema documentation
 │   ├── hybrid-search-and-rrf.md     # How hybrid search and RRF work
 │   ├── relation-graph.md            # Why the graph exists, the four edge origins, traversal rules
+│   ├── compaction.md                # Why vec0 leaks space, the rebuild, safety, disk space, concurrency
 │   └── ollama-and-embeddings.md     # Ollama setup and embedding models
 ├── internal/
 │   ├── config/                      # Configuration loading and defaults
-│   ├── db/                          # SQLite + sqlite-vec + FTS5 setup, migrations, orphan/prune queries
+│   ├── db/                          # SQLite + sqlite-vec + FTS5 setup, migrations, orphan/prune queries,
+│   │                                #   compaction (compact.go), write/compaction lock (lock.go)
 │   ├── embeddings/                  # Ollama embedding client + host resolution
 │   ├── chunker/                     # Text chunking strategies (per file type)
 │   ├── search/                      # Hybrid search engine (vector + FTS + RRF)
@@ -328,6 +334,10 @@ local-rag index all                               # Index all configured sources
 local-rag prune [COLLECTION] [-y]                 # Drop sources whose originals are gone; omit NAME for all
 local-rag prune --vectors [-y]                    # Drop orphaned embeddings (no surviving document)
 
+# Compaction (reclaim dead vector space; no re-embedding)
+local-rag compact --dry-run                       # Live rows, allocated slots, dead share, estimated saving, space needed
+local-rag compact [-y]                            # Rebuild vec tables from live rows, then VACUUM
+
 # Searching
 local-rag search "query text"                     # Search all collections
 local-rag search "query" --collection obsidian    # Search specific collection
@@ -361,7 +371,7 @@ local-rag neighbors SOURCE               # What a source is connected to (id or 
 local-rag neighbors 130057 --rel related --hops 2 --hub-cap 40 --top 10
 
 # Status and GUI
-local-rag status                        # Overall stats: collections, doc counts, DB size, Ollama status
+local-rag status                        # Overall stats: collections, doc counts, DB size, dead vector share
 local-rag gui                           # Start menu bar app (default when no subcommand)
 local-rag --version                     # Print version
 local-rag -v, --verbose                 # Debug logging (global flag)
@@ -486,6 +496,8 @@ The value is a **list**, because one registry's modules routinely span repositor
 Tracker notification mail names a ticket without referring to it: the mail exists *because* of the ticket, so an edge between them is a tautology that adds nothing the ticket's own record holds. Worse, it wins traversal outright — ranking prefers a low-degree neighbour as more specific, and nothing ever mentions a notification, so every notification looks maximally specific. Measured on a real database, **7,323 of 24,077 mention edges (30%) came from two notification senders**, and expanding a ticket returned five machine mails before any human reference.
 
 The exclusion applies to mentions only. A wikilink in a source from an excluded sender is still an edge, because who sent something says nothing about what it links to.
+
+**`gui.auto_compact`** (optional, default `false`) with **`gui.auto_compact_check_interval_minutes`** (`1440`), **`gui.auto_compact_min_dead_percent`** (`50`) and **`gui.auto_compact_min_reclaim_mb`** (`2048`): the GUI measures the dead vector space ten minutes after startup and then once per interval (row and chunk counts only — cheap; the first check does not wait a full interval, since the app restarts with every login) and compacts only when the dead share and the estimated saving both reach their thresholds, there is enough free disk space, and nothing is indexing. Off by default because a compaction rewrites the whole file and makes the next replica sync re-send it. Editable under **Settings → MCP & Scheduling → Compaction**.
 
 **`skip_cloud_placeholders`** (optional, default `true`): skip files that exist only in the cloud. macOS marks on-demand files from OneDrive, iCloud Drive, Google Drive and Synology Drive with the `SF_DATALESS` flag — the name, size and mtime are local but the data is not. Opening one makes macOS download it from the provider first, so indexing a mostly-online folder is bounded by network speed and materialises the files on disk (a OneDrive shared library can be hundreds of GB). Placeholders are stat-ed but never opened, so a skipped file costs nothing; a per-path warning reports how many were skipped. Set to `false` to download and index them anyway, or mark the folders *Always Keep on This Device* in Finder. Editable under **Settings → General** (*Cloud Storage* card). Pruning is unaffected — a placeholder still exists on disk, so previously indexed content is not removed.
 

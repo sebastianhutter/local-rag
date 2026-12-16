@@ -35,7 +35,7 @@ in place.
 Origins: ` + strings.Join(graph.AllOrigins, ", "),
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, conn, err := openConfigAndDB()
+		cfg, conn, err := openConfigAndDBForWrite()
 		if err != nil {
 			return err
 		}

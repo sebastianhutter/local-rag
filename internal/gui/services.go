@@ -163,12 +163,21 @@ func (s *IndexingService) IndexAll(cfg *config.Config, onComplete func(error)) {
 		}
 		return
 	}
+	var runErr error
 	defer func() {
 		s.setDone()
 		if onComplete != nil {
-			onComplete(nil)
+			onComplete(runErr)
 		}
 	}()
+
+	lock, err := db.LockForWrite(cfg.ExpandedDBPath())
+	if err != nil {
+		slog.Info("indexAll: not started", "reason", err)
+		runErr = err
+		return
+	}
+	defer lock.Release()
 
 	conn, err := openDB(cfg)
 	if err != nil {
@@ -270,12 +279,21 @@ func (s *IndexingService) IndexCollection(name string, cfg *config.Config, onCom
 		}
 		return
 	}
+	var runErr error
 	defer func() {
 		s.setDone()
 		if onComplete != nil {
-			onComplete(nil)
+			onComplete(runErr)
 		}
 	}()
+
+	lock, err := db.LockForWrite(cfg.ExpandedDBPath())
+	if err != nil {
+		slog.Info("indexCollection: not started", "collection", name, "reason", err)
+		runErr = err
+		return
+	}
+	defer lock.Release()
 
 	conn, err := openDB(cfg)
 	if err != nil {
@@ -323,6 +341,73 @@ func (s *IndexingService) IndexCollection(name string, cfg *config.Config, onCom
 			return
 		}
 	}
+}
+
+// Compact reclaims the dead vector space in the database (see db.Compact).
+// It shares the indexing service's running flag, so the Index menu is
+// disabled and no auto-reindex starts in this process while it runs; the
+// database lock keeps other processes' index runs out. Progress and the
+// before/after sizes go to the log. Caller should run in a goroutine.
+func (s *IndexingService) Compact(cfg *config.Config, onComplete func(*db.CompactResult, error)) {
+	if !s.setRunning("compacting") {
+		if onComplete != nil {
+			onComplete(nil, fmt.Errorf("indexing already in progress"))
+		}
+		return
+	}
+	var (
+		res    *db.CompactResult
+		runErr error
+	)
+	defer func() {
+		s.setDone()
+		if onComplete != nil {
+			onComplete(res, runErr)
+		}
+	}()
+
+	dbPath := cfg.ExpandedDBPath()
+	slog.Info("compaction started", "db", dbPath, "size", db.FormatBytes(fileSize(dbPath)))
+	lastPhase := ""
+	res, runErr = db.Compact(context.Background(), dbPath, db.CompactOptions{
+		Progress: func(phase string, done, total int64) {
+			s.setLabel("compacting: " + phase)
+			// One line per phase plus every 100k rows keeps the log readable
+			// on a database with a million vectors.
+			if phase != lastPhase || (done > 0 && done%100000 == 0) {
+				slog.Info("compaction progress", "phase", phase, "rows", done, "of", total)
+				lastPhase = phase
+			}
+		},
+	})
+	if runErr != nil {
+		slog.Error("compaction failed; the database is unchanged unless the log says the vectors were rebuilt", "err", runErr)
+		return
+	}
+	logCompactResult(res)
+}
+
+// logCompactResult writes a finished compaction's summary to the log.
+func logCompactResult(res *db.CompactResult) {
+	if !res.Vacuumed {
+		slog.Info("compaction: nothing to reclaim",
+			"live_vectors", res.Before.LiveRows, "allocated_slots", res.Before.AllocatedSlots)
+		return
+	}
+	slog.Info("compaction finished",
+		"before", db.FormatBytes(res.Before.FileBytes),
+		"after", db.FormatBytes(res.After.FileBytes),
+		"reclaimed", db.FormatBytes(res.Before.FileBytes-res.After.FileBytes),
+		"vectors_rebuilt", res.VectorsRebuilt,
+		"elapsed", res.Elapsed.Round(time.Second))
+}
+
+func fileSize(path string) int64 {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	return fi.Size()
 }
 
 func (s *IndexingService) setLabel(label string) {

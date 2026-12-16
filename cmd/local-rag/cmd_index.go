@@ -56,7 +56,7 @@ var indexObsidianCmd = &cobra.Command{
 	Use:   "obsidian",
 	Short: "Index Obsidian vault(s)",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, conn, err := openConfigAndDB()
+		cfg, conn, err := openConfigAndDBForWrite()
 		if err != nil {
 			return err
 		}
@@ -92,7 +92,7 @@ var indexEmailCmd = &cobra.Command{
 	Use:   "email",
 	Short: "Index eM Client emails",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, conn, err := openConfigAndDB()
+		cfg, conn, err := openConfigAndDBForWrite()
 		if err != nil {
 			return err
 		}
@@ -116,7 +116,7 @@ var indexCalibreCmd = &cobra.Command{
 	Use:   "calibre",
 	Short: "Index Calibre ebook libraries",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, conn, err := openConfigAndDB()
+		cfg, conn, err := openConfigAndDBForWrite()
 		if err != nil {
 			return err
 		}
@@ -150,7 +150,7 @@ var indexRSSCmd = &cobra.Command{
 	Use:   "rss",
 	Short: "Index NetNewsWire RSS articles",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, conn, err := openConfigAndDB()
+		cfg, conn, err := openConfigAndDBForWrite()
 		if err != nil {
 			return err
 		}
@@ -172,7 +172,7 @@ var indexProjectCmd = &cobra.Command{
 	Use:   "project [NAME]",
 	Short: "Index project document collections (from config)",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, conn, err := openConfigAndDB()
+		cfg, conn, err := openConfigAndDBForWrite()
 		if err != nil {
 			return err
 		}
@@ -217,7 +217,7 @@ var indexCodeCmd = &cobra.Command{
 	Use:   "code [NAME]",
 	Short: "Index code repositories (tree-sitter + optional commit history)",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, conn, err := openConfigAndDB()
+		cfg, conn, err := openConfigAndDBForWrite()
 		if err != nil {
 			return err
 		}
@@ -270,7 +270,7 @@ var indexAllCmd = &cobra.Command{
 	Use:   "all",
 	Short: "Index all configured sources",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, conn, err := openConfigAndDB()
+		cfg, conn, err := openConfigAndDBForWrite()
 		if err != nil {
 			return err
 		}
@@ -471,7 +471,7 @@ func autoRebuildGraph() {
 	if noGraph {
 		return
 	}
-	cfg, conn, err := openConfigAndDB()
+	cfg, conn, err := openConfigAndDBForWrite()
 	if err != nil {
 		slog.Warn("skipping graph rebuild", "err", err)
 		return

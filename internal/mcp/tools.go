@@ -194,6 +194,13 @@ func handleRagIndex(ctx context.Context, request mcp.CallToolRequest) (*mcp.Call
 	}
 	defer conn.Close()
 
+	// Changing the database waits for no compaction: refuse while one runs.
+	lock, err := db.LockForWrite(cfg.ExpandedDBPath())
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	defer lock.Release()
+
 	if !cfg.IsCollectionEnabled(collection) {
 		return mcp.NewToolResultError(fmt.Sprintf("collection %q is disabled in config", collection)), nil
 	}
@@ -244,6 +251,13 @@ func handleRagPrune(ctx context.Context, request mcp.CallToolRequest) (*mcp.Call
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 	defer conn.Close()
+
+	// Changing the database waits for no compaction: refuse while one runs.
+	lock, err := db.LockForWrite(cfg.ExpandedDBPath())
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	defer lock.Release()
 
 	collection := request.GetString("collection", "")
 

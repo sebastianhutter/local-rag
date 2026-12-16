@@ -29,7 +29,7 @@ prunes only that collection.`,
 			return pruneOrphanedVectors()
 		}
 
-		cfg, conn, err := openConfigAndDB()
+		cfg, conn, err := openConfigAndDBForWrite()
 		if err != nil {
 			return err
 		}
@@ -81,6 +81,9 @@ func printPruneResult(label string, result *indexer.PruneResult) {
 func pruneOrphanedVectors() error {
 	cfg, err := config.Load("")
 	if err != nil {
+		return err
+	}
+	if err := lockDatabaseForWrite(cfg); err != nil {
 		return err
 	}
 	conn, err := db.Open(cfg.ExpandedDBPath())

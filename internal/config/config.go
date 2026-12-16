@@ -98,6 +98,16 @@ type GUIConfig struct {
 	AutoReindex                bool `json:"auto_reindex"`
 	AutoReindexIntervalMinutes int  `json:"auto_reindex_interval_minutes"`
 	StartOnLogin               bool `json:"start_on_login"`
+
+	// AutoCompact enables the compaction check. Compaction rewrites the whole
+	// database file (and makes the next replica sync re-send most of it), so
+	// the timer never compacts blindly: every AutoCompactCheckIntervalMinutes
+	// it measures the dead vector space and compacts only when both the dead
+	// share and the reclaimable bytes reach their thresholds.
+	AutoCompact                     bool `json:"auto_compact"`
+	AutoCompactCheckIntervalMinutes int  `json:"auto_compact_check_interval_minutes"`
+	AutoCompactMinDeadPercent       int  `json:"auto_compact_min_dead_percent"`
+	AutoCompactMinReclaimMB         int  `json:"auto_compact_min_reclaim_mb"`
 }
 
 // Config holds all application configuration.
@@ -402,6 +412,11 @@ func defaults() *Config {
 			AutoReindex:                false,
 			AutoReindexIntervalMinutes: 60,
 			StartOnLogin:               false,
+
+			AutoCompact:                     false,
+			AutoCompactCheckIntervalMinutes: 1440,
+			AutoCompactMinDeadPercent:       50,
+			AutoCompactMinReclaimMB:         2048,
 		},
 	}
 }

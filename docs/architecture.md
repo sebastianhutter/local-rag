@@ -72,7 +72,7 @@ These are built-in collection types with dedicated parsers and indexers:
 
 The entire database is a single SQLite file (`~/.local-rag/rag.db`). This avoids running any database server.
 
-- **sqlite-vec** adds vector similarity search via virtual tables. Exact float32 embeddings live in `vec_documents`; a binary-quantized mirror (`vec_documents_bin`, 1 bit/dim) enables a fast Hamming-distance candidate scan that is then reranked against the exact floats (see *Hybrid Search* below). A B-tree index on `documents(collection_id)` keeps per-collection aggregation fast.
+- **sqlite-vec** adds vector similarity search via virtual tables. Exact float32 embeddings live in `vec_documents`; a binary-quantized mirror (`vec_documents_bin`, 1 bit/dim) enables a fast Hamming-distance candidate scan that is then reranked against the exact floats (see *Hybrid Search* below). A B-tree index on `documents(collection_id)` keeps per-collection aggregation fast. sqlite-vec never frees the slot of a deleted vector, so `local-rag compact` periodically rebuilds both tables from their live rows; see [compaction.md](compaction.md).
 - **FTS5** (Full-Text Search 5) is SQLite's built-in full-text search engine. A virtual table (`documents_fts`) mirrors the documents table and supports keyword search with `MATCH`.
 - **Triggers** keep the FTS index in sync with the documents table automatically on insert, update, and delete.
 - **WAL mode** (Write-Ahead Logging) is enabled for better concurrent read/write performance during indexing.
@@ -216,6 +216,7 @@ local-rag collections info NAME            Detailed collection info
 local-rag collections delete NAME          Delete a collection
 local-rag status                           Show database stats
 local-rag serve [--port PORT]              Start MCP server
+local-rag compact [--dry-run]              Reclaim dead vector space (see compaction.md)
 ```
 
 All index commands support `--force` to bypass incremental change detection and re-index everything.

@@ -164,6 +164,9 @@ var collectionsDeleteCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		if err := lockDatabaseForWrite(cfg); err != nil {
+			return err
+		}
 		conn, err := db.Open(cfg.ExpandedDBPath())
 		if err != nil {
 			return err
